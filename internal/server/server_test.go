@@ -134,50 +134,52 @@ func TestServer_SwappableEngineContract(t *testing.T) {
 				t.Fatalf("COMPACT: got %q", got)
 			}
 
-			// 4. MULTI / EXEC & MULTI / DISCARD
-			sendCmd(t, conn, "MULTI")
-			if got := readLine(t, r); got != "+OK" {
-				t.Fatalf("MULTI: got %q", got)
-			}
-			sendCmd(t, conn, "SET", "m1", "one")
-			if got := readLine(t, r); got != "+QUEUED" {
-				t.Fatalf("QUEUED 1: got %q", got)
-			}
-			sendCmd(t, conn, "GET", "m1")
-			if got := readLine(t, r); got != "+QUEUED" {
-				t.Fatalf("QUEUED 2: got %q", got)
-			}
-			sendCmd(t, conn, "DEL", "k2")
-			if got := readLine(t, r); got != "+QUEUED" {
-				t.Fatalf("QUEUED 3: got %q", got)
-			}
-			sendCmd(t, conn, "EXEC")
-			if got := readLine(t, r); got != "*3" {
-				t.Fatalf("EXEC: expected *3, got %q", got)
-			}
-			if got := readLine(t, r); got != "+OK" {
-				t.Fatalf("EXEC[0]: got %q", got)
-			}
-			if got := readLine(t, r); got != "$3" {
-				t.Fatalf("EXEC[1] len: got %q", got)
-			}
-			if got := readLine(t, r); got != "one" {
-				t.Fatalf("EXEC[1] val: got %q", got)
-			}
-			if got := readLine(t, r); got != ":1" {
-				t.Fatalf("EXEC[2]: got %q", got)
-			}
-
-			// 5. BEGIN support depends on Transactional capability
-			sendCmd(t, conn, "BEGIN")
-			beginResp := readLine(t, r)
+			// 4. Transaction commands strictly require engine.Transactional capability
 			if !spec.transactional {
-				if !strings.HasPrefix(beginResp, "-ERR transactions not supported") {
-					t.Fatalf("expected unsupported tx error on bitcask, got %q", beginResp)
+				for _, txCmd := range []string{"MULTI", "EXEC", "DISCARD", "BEGIN", "COMMIT", "ROLLBACK"} {
+					sendCmd(t, conn, txCmd)
+					if got := readLine(t, r); !strings.HasPrefix(got, "-ERR transactions not supported") {
+						t.Fatalf("%s on %s: expected unsupported tx error, got %q", txCmd, spec.name, got)
+					}
 				}
 			} else {
-				if beginResp != "+OK" {
-					t.Fatalf("expected +OK on BEGIN, got %q", beginResp)
+				sendCmd(t, conn, "MULTI")
+				if got := readLine(t, r); got != "+OK" {
+					t.Fatalf("MULTI: got %q", got)
+				}
+				sendCmd(t, conn, "SET", "m1", "one")
+				if got := readLine(t, r); got != "+QUEUED" {
+					t.Fatalf("QUEUED 1: got %q", got)
+				}
+				sendCmd(t, conn, "GET", "m1")
+				if got := readLine(t, r); got != "+QUEUED" {
+					t.Fatalf("QUEUED 2: got %q", got)
+				}
+				sendCmd(t, conn, "DEL", "k2")
+				if got := readLine(t, r); got != "+QUEUED" {
+					t.Fatalf("QUEUED 3: got %q", got)
+				}
+				sendCmd(t, conn, "EXEC")
+				if got := readLine(t, r); got != "*3" {
+					t.Fatalf("EXEC: expected *3, got %q", got)
+				}
+				if got := readLine(t, r); got != "+OK" {
+					t.Fatalf("EXEC[0]: got %q", got)
+				}
+				if got := readLine(t, r); got != "$3" {
+					t.Fatalf("EXEC[1] len: got %q", got)
+				}
+				if got := readLine(t, r); got != "one" {
+					t.Fatalf("EXEC[1] val: got %q", got)
+				}
+				if got := readLine(t, r); got != ":1" {
+					t.Fatalf("EXEC[2]: got %q", got)
+				}
+
+				// Interactive BEGIN + ROLLBACK
+				sendCmd(t, conn, "BEGIN")
+				if got := readLine(t, r); got != "+OK" {
+					t.Fatalf("expected +OK on BEGIN, got %q", got)
 				}
 				sendCmd(t, conn, "SET", "txkey", "temp")
 				if got := readLine(t, r); got != "+OK" {

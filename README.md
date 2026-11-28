@@ -46,7 +46,7 @@ Every backend implements the core contract (`Put`, `Get`, `Delete`, `ApplyBatch`
 | Core KV & Atomic Batch | `engine.Engine` | `WriteBatch` | Single MVCC `Tx` |
 | Key Enumeration (`KEYS`) | `engine.KeyLister` | Sorted `KeyDir.Keys()` | Sorted cross-leaf MVCC DFS |
 | Space Reclamation (`COMPACT`) | `engine.Compactor` | 4-phase `Merge()` + `.hint` | MVCC `Vacuum()` + WAL `Checkpoint()` |
-| Interactive ACID Transactions | `engine.Transactional` | Queued `MULTI`/`EXEC` batch fallback | Full MVCC `BEGIN`/`COMMIT`/`ROLLBACK` & `MULTI`/`EXEC` |
+| ACID Transactions (`MULTI`/`EXEC`/`BEGIN`/`COMMIT`/`ROLLBACK`) | `engine.Transactional` | Rejected (`-ERR transactions not supported`) | Full MVCC snapshot isolation & rollback |
 
 ---
 
@@ -92,8 +92,8 @@ go build -o bin/polykv ./cmd/polykv
 | `DEL k1 [k2 ...]` | Delete keys, returning count of removed live keys |
 | `KEYS [pattern]` | Glob-filtered sorted active keys (`KeyLister`) |
 | `COMPACT` | Engine-owned GC (`Merge()` on Bitcask; `Vacuum()` + `Checkpoint()` on RyuDB) |
-| `MULTI` / `EXEC` / `DISCARD` | Queued atomic Redis-style transactions across both backends |
-| `BEGIN` / `COMMIT` / `ROLLBACK` | Interactive MVCC transactions (`engine.Transactional` backends like `ryudb`) |
+| `MULTI` / `EXEC` / `DISCARD` | Queued ACID transactions (`engine.Transactional` backends like `ryudb`; rejected cleanly on `bitcask`) |
+| `BEGIN` / `COMMIT` / `ROLLBACK` | Interactive MVCC transactions (`engine.Transactional` backends like `ryudb`; rejected cleanly on `bitcask`) |
 | `ENGINE` / `INFO` | Reports active backend name and capability flags |
 | `COMMAND` / `CONFIG GET` / `QUIT` | Client handshake (`redis-cli` / `redis-benchmark`) and clean disconnect |
 

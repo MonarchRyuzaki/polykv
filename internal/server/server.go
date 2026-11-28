@@ -191,7 +191,9 @@ func (s *Server) handleConnection(conn net.Conn) {
 			s.handlePing(cmd, writer)
 
 		case "MULTI":
-			if activeTx != nil {
+			if _, ok := s.eng.(engine.Transactional); !ok {
+				_ = writer.WriteError(fmt.Sprintf("transactions not supported by engine '%s'", s.eng.Name()))
+			} else if activeTx != nil {
 				_ = writer.WriteError("cannot start MULTI inside an active BEGIN transaction")
 			} else {
 				inMulti = true
@@ -200,16 +202,24 @@ func (s *Server) handleConnection(conn net.Conn) {
 			}
 
 		case "EXEC":
-			_ = writer.WriteError("EXEC without MULTI")
+			if _, ok := s.eng.(engine.Transactional); !ok {
+				_ = writer.WriteError(fmt.Sprintf("transactions not supported by engine '%s'", s.eng.Name()))
+			} else {
+				_ = writer.WriteError("EXEC without MULTI")
+			}
 
 		case "DISCARD":
-			_ = writer.WriteError("DISCARD without MULTI")
+			if _, ok := s.eng.(engine.Transactional); !ok {
+				_ = writer.WriteError(fmt.Sprintf("transactions not supported by engine '%s'", s.eng.Name()))
+			} else {
+				_ = writer.WriteError("DISCARD without MULTI")
+			}
 
 		case "BEGIN":
-			if activeTx != nil {
-				_ = writer.WriteError("BEGIN calls can not be nested")
-			} else if txEng, ok := s.eng.(engine.Transactional); !ok {
+			if txEng, ok := s.eng.(engine.Transactional); !ok {
 				_ = writer.WriteError(fmt.Sprintf("transactions not supported by engine '%s'", s.eng.Name()))
+			} else if activeTx != nil {
+				_ = writer.WriteError("BEGIN calls can not be nested")
 			} else if tx, err := txEng.Begin(); err != nil {
 				_ = writer.WriteError(err.Error())
 			} else {
@@ -218,7 +228,9 @@ func (s *Server) handleConnection(conn net.Conn) {
 			}
 
 		case "COMMIT":
-			if activeTx == nil {
+			if _, ok := s.eng.(engine.Transactional); !ok {
+				_ = writer.WriteError(fmt.Sprintf("transactions not supported by engine '%s'", s.eng.Name()))
+			} else if activeTx == nil {
 				_ = writer.WriteError("COMMIT without BEGIN")
 			} else {
 				err := activeTx.Commit()
@@ -231,7 +243,9 @@ func (s *Server) handleConnection(conn net.Conn) {
 			}
 
 		case "ROLLBACK":
-			if activeTx == nil {
+			if _, ok := s.eng.(engine.Transactional); !ok {
+				_ = writer.WriteError(fmt.Sprintf("transactions not supported by engine '%s'", s.eng.Name()))
+			} else if activeTx == nil {
 				_ = writer.WriteError("ROLLBACK without BEGIN")
 			} else {
 				err := activeTx.Rollback()
@@ -492,171 +506,78 @@ func (s *Server) execMulti(cmds []queuedCmd, writer *resp.Writer) {
 		return
 	}
 
-	// If engine supports full MVCC transactions (e.g. ryudb), execute all queued ops inside one Tx.
-	if txEng, ok := s.eng.(engine.Transactional); ok {
-		tx, err := txEng.Begin()
-		if err != nil {
-			_ = writer.WriteError(err.Error())
-			return
-		}
-		defer func() { _ = tx.Rollback() }()
-
-		type multiReply struct {
-			kind string // "simple", "bulk", "null", "int", "err"
-			str  string
-			bulk []byte
-			num  int64
-		}
-		replies := make([]multiReply, 0, len(cmds))
-
-		for _, q := range cmds {
-			switch q.op {
-			case "PING":
-				if len(q.args) == 0 {
-					replies = append(replies, multiReply{kind: "simple", str: "PONG"})
-				} else {
-					replies = append(replies, multiReply{kind: "bulk", bulk: q.args[0]})
-				}
-			case "SET":
-				if err := tx.Put(q.args[0], q.args[1]); err != nil {
-					if errors.Is(err, engine.ErrWriteConflict) {
-						_ = writer.WriteError(err.Error())
-						return
-					}
-					replies = append(replies, multiReply{kind: "err", str: err.Error()})
-				} else {
-					replies = append(replies, multiReply{kind: "simple", str: "OK"})
-				}
-			case "MSET":
-				var msetErr error
-				for i := 0; i < len(q.args); i += 2 {
-					if err := tx.Put(q.args[i], q.args[i+1]); err != nil {
-						msetErr = err
-						break
-					}
-				}
-				if msetErr != nil {
-					if errors.Is(msetErr, engine.ErrWriteConflict) {
-						_ = writer.WriteError(msetErr.Error())
-						return
-					}
-					replies = append(replies, multiReply{kind: "err", str: msetErr.Error()})
-				} else {
-					replies = append(replies, multiReply{kind: "simple", str: "OK"})
-				}
-			case "GET":
-				val, err := tx.Get(q.args[0])
-				if err != nil {
-					if errors.Is(err, engine.ErrKeyNotFound) {
-						replies = append(replies, multiReply{kind: "null"})
-					} else {
-						replies = append(replies, multiReply{kind: "err", str: err.Error()})
-					}
-				} else {
-					replies = append(replies, multiReply{kind: "bulk", bulk: val})
-				}
-			case "DEL":
-				var deleted int64
-				var delErr error
-				for _, k := range q.args {
-					err := tx.Delete(k)
-					if err == nil {
-						deleted++
-					} else if !errors.Is(err, engine.ErrKeyNotFound) {
-						delErr = err
-						break
-					}
-				}
-				if delErr != nil {
-					if errors.Is(delErr, engine.ErrWriteConflict) {
-						_ = writer.WriteError(delErr.Error())
-						return
-					}
-					replies = append(replies, multiReply{kind: "err", str: delErr.Error()})
-				} else {
-					replies = append(replies, multiReply{kind: "int", num: deleted})
-				}
-			}
-		}
-
-		if err := tx.Commit(); err != nil {
-			_ = writer.WriteError(err.Error())
-			return
-		}
-
-		_ = writer.WriteArrayHeader(len(replies))
-		for _, r := range replies {
-			switch r.kind {
-			case "simple":
-				_ = writer.WriteSimpleString(r.str)
-			case "bulk":
-				_ = writer.WriteBulkString(r.bulk)
-			case "null":
-				_ = writer.WriteNull()
-			case "int":
-				_ = writer.WriteInteger(r.num)
-			case "err":
-				_ = writer.WriteError(r.str)
-			}
-		}
+	txEng, ok := s.eng.(engine.Transactional)
+	if !ok {
+		_ = writer.WriteError(fmt.Sprintf("transactions not supported by engine '%s'", s.eng.Name()))
 		return
 	}
 
-	// Non-transactional fallback (e.g. Bitcask): batch pure SET/MSET queues atomically via ApplyBatch;
-	// otherwise execute queued ops in order against the Engine.
-	if ops, pureWrites := tryBuildPureWriteBatch(cmds); pureWrites {
-		if err := s.eng.ApplyBatch(ops); err != nil {
-			_ = writer.WriteError(err.Error())
-			return
-		}
-		_ = writer.WriteArrayHeader(len(cmds))
-		for range cmds {
-			_ = writer.WriteSimpleString("OK")
-		}
+	tx, err := txEng.Begin()
+	if err != nil {
+		_ = writer.WriteError(err.Error())
 		return
 	}
+	defer func() { _ = tx.Rollback() }()
 
-	_ = writer.WriteArrayHeader(len(cmds))
+	type multiReply struct {
+		kind string // "simple", "bulk", "null", "int", "err"
+		str  string
+		bulk []byte
+		num  int64
+	}
+	replies := make([]multiReply, 0, len(cmds))
+
 	for _, q := range cmds {
 		switch q.op {
 		case "PING":
 			if len(q.args) == 0 {
-				_ = writer.WriteSimpleString("PONG")
+				replies = append(replies, multiReply{kind: "simple", str: "PONG"})
 			} else {
-				_ = writer.WriteBulkString(q.args[0])
+				replies = append(replies, multiReply{kind: "bulk", bulk: q.args[0]})
 			}
 		case "SET":
-			if err := s.eng.Put(q.args[0], q.args[1]); err != nil {
-				_ = writer.WriteError(err.Error())
+			if err := tx.Put(q.args[0], q.args[1]); err != nil {
+				if errors.Is(err, engine.ErrWriteConflict) {
+					_ = writer.WriteError(err.Error())
+					return
+				}
+				replies = append(replies, multiReply{kind: "err", str: err.Error()})
 			} else {
-				_ = writer.WriteSimpleString("OK")
+				replies = append(replies, multiReply{kind: "simple", str: "OK"})
 			}
 		case "MSET":
-			ops := make([]engine.BatchOp, 0, len(q.args)/2)
+			var msetErr error
 			for i := 0; i < len(q.args); i += 2 {
-				ops = append(ops, engine.BatchOp{Key: q.args[i], Value: q.args[i+1]})
+				if err := tx.Put(q.args[i], q.args[i+1]); err != nil {
+					msetErr = err
+					break
+				}
 			}
-			if err := s.eng.ApplyBatch(ops); err != nil {
-				_ = writer.WriteError(err.Error())
+			if msetErr != nil {
+				if errors.Is(msetErr, engine.ErrWriteConflict) {
+					_ = writer.WriteError(msetErr.Error())
+					return
+				}
+				replies = append(replies, multiReply{kind: "err", str: msetErr.Error()})
 			} else {
-				_ = writer.WriteSimpleString("OK")
+				replies = append(replies, multiReply{kind: "simple", str: "OK"})
 			}
 		case "GET":
-			val, err := s.eng.Get(q.args[0])
+			val, err := tx.Get(q.args[0])
 			if err != nil {
 				if errors.Is(err, engine.ErrKeyNotFound) {
-					_ = writer.WriteNull()
+					replies = append(replies, multiReply{kind: "null"})
 				} else {
-					_ = writer.WriteError(err.Error())
+					replies = append(replies, multiReply{kind: "err", str: err.Error()})
 				}
 			} else {
-				_ = writer.WriteBulkString(val)
+				replies = append(replies, multiReply{kind: "bulk", bulk: val})
 			}
 		case "DEL":
 			var deleted int64
 			var delErr error
 			for _, k := range q.args {
-				err := s.eng.Delete(k)
+				err := tx.Delete(k)
 				if err == nil {
 					deleted++
 				} else if !errors.Is(err, engine.ErrKeyNotFound) {
@@ -665,29 +586,37 @@ func (s *Server) execMulti(cmds []queuedCmd, writer *resp.Writer) {
 				}
 			}
 			if delErr != nil {
-				_ = writer.WriteError(delErr.Error())
+				if errors.Is(delErr, engine.ErrWriteConflict) {
+					_ = writer.WriteError(delErr.Error())
+					return
+				}
+				replies = append(replies, multiReply{kind: "err", str: delErr.Error()})
 			} else {
-				_ = writer.WriteInteger(deleted)
+				replies = append(replies, multiReply{kind: "int", num: deleted})
 			}
 		}
 	}
-}
 
-func tryBuildPureWriteBatch(cmds []queuedCmd) ([]engine.BatchOp, bool) {
-	var ops []engine.BatchOp
-	for _, q := range cmds {
-		switch q.op {
-		case "SET":
-			ops = append(ops, engine.BatchOp{Key: q.args[0], Value: q.args[1]})
-		case "MSET":
-			for i := 0; i < len(q.args); i += 2 {
-				ops = append(ops, engine.BatchOp{Key: q.args[i], Value: q.args[i+1]})
-			}
-		default:
-			return nil, false
+	if err := tx.Commit(); err != nil {
+		_ = writer.WriteError(err.Error())
+		return
+	}
+
+	_ = writer.WriteArrayHeader(len(replies))
+	for _, r := range replies {
+		switch r.kind {
+		case "simple":
+			_ = writer.WriteSimpleString(r.str)
+		case "bulk":
+			_ = writer.WriteBulkString(r.bulk)
+		case "null":
+			_ = writer.WriteNull()
+		case "int":
+			_ = writer.WriteInteger(r.num)
+		case "err":
+			_ = writer.WriteError(r.str)
 		}
 	}
-	return ops, true
 }
 
 func upperASCII(raw []byte, scratch *[16]byte) []byte {

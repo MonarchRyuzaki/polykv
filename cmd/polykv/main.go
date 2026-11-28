@@ -35,6 +35,10 @@ func main() {
 
 	flag.Parse()
 
+	if err := validateEngineFlags(*engineName, flag.CommandLine); err != nil {
+		log.Fatalf("Invalid CLI configuration: %v", err)
+	}
+
 	var (
 		eng engine.Engine
 		err error
@@ -93,4 +97,31 @@ func main() {
 	} else {
 		fmt.Println("PolyKV shutdown complete.")
 	}
+}
+
+var engineSpecificFlags = map[string]string{
+	"sync":                "bitcask",
+	"max-file-size":       "bitcask",
+	"compact-interval":    "bitcask",
+	"compact-min-files":   "bitcask",
+	"compact-dead-ratio":  "bitcask",
+	"checkpoint-interval": "ryudb",
+	"vacuum-interval":     "ryudb",
+}
+
+func validateEngineFlags(engineName string, fs *flag.FlagSet) error {
+	if engineName != "bitcask" && engineName != "ryudb" {
+		return fmt.Errorf("unknown engine %q (expected bitcask or ryudb)", engineName)
+	}
+
+	var firstErr error
+	fs.Visit(func(f *flag.Flag) {
+		if firstErr != nil {
+			return
+		}
+		if owner, restricted := engineSpecificFlags[f.Name]; restricted && owner != engineName {
+			firstErr = fmt.Errorf("flag -%s is only supported when -engine=%s (active engine: %s)", f.Name, owner, engineName)
+		}
+	})
+	return firstErr
 }
