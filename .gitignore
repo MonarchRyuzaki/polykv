@@ -1,0 +1,22 @@
+# Build artifacts & test binaries
+bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Runtime database directories
+data/
+my_data/
+*.db
+*.wal
+*.data
+*.hint
+*.tmp
+
+# IDEs & OS
+.idea/
+.vscode/
+.DS_Store

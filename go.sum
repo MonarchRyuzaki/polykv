@@ -1,0 +1,4 @@
+github.com/MonarchRyuzaki/bigcat v0.0.0-20261128143311-f02197ecd585 h1:5l6pF4o+Y8rgM4Z2WlFIktRxDMBmNoCLlwIbNQ+A6Z0=
+github.com/MonarchRyuzaki/bigcat v0.0.0-20261128143311-f02197ecd585/go.mod h1:KvhwZV2gy/yya2z703PRGbCYRb2bnaH6p6iHHVhgGK0=
+github.com/MonarchRyuzaki/ryu-db v0.0.0-20261128143446-7a4e3182b556 h1:qAb5xGQoh2GW1Mv+7nXEZMdVgRuXM4wGis7UUJD8lRM=
+github.com/MonarchRyuzaki/ryu-db v0.0.0-20261128143446-7a4e3182b556/go.mod h1:zwZPAOjL58Z6wdiwmnSY0sMLHzy21uH+CPBEjSn+pqs=
